@@ -51,9 +51,9 @@ export const test = base.extend<AppFixtures>({
 
   // Автоматична фікстура: окремий відтворюваний seed для кожного тесту.
   seedFaker: [
-    async (fixtures, use, testInfo) => {
-      // Перший аргумент не використовується, тому явно позначаємо це.
-      void fixtures;
+    async ({ browserName }, use, testInfo) => {
+      // Використовуємо вбудовану фікстуру Playwright.
+      void browserName;
 
       faker.seed(hash(testInfo.titlePath.join(" > ")));
 
