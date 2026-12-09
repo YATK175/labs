@@ -1,0 +1,16 @@
+import { type Locator } from '@playwright/test';
+
+/** Компонент шапки магазину. Приймає кореневий локатор. */
+export class Header {
+  readonly cartBadge: Locator;
+  private readonly cartLink: Locator;
+
+  constructor(root: Locator) {
+    this.cartBadge = root.locator('.shopping_cart_badge');
+    this.cartLink = root.locator('.shopping_cart_link');
+  }
+
+  async openCart(): Promise<void> {
+    await this.cartLink.click();
+  }
+}

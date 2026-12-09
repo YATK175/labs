@@ -1,0 +1,166 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  # Рівень 1: швидкі перевірки
+  quick:
+    name: Quick checks
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - run: npm ci
+
+      - name: ESLint
+        run: npm run lint
+
+      - name: TypeScript
+        run: npx tsc --noEmit
+
+  # Рівень 2: критичні сценарії
+  smoke:
+    name: Smoke tests
+    needs: quick
+    runs-on: ubuntu-latest
+    container:
+      image: mcr.microsoft.com/playwright:v1.65.2-noble
+
+    env:
+      HOME: /root
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - run: npm ci
+
+      - name: Run smoke tests
+        run: npx playwright test --grep "@smoke"
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: smoke-report
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 7
+
+  # Рівень 3: повний набір, розділений на 4 шарди
+  regression:
+    name: Regression shard ${{ matrix.shard }}
+    needs: smoke
+    runs-on: ubuntu-latest
+
+    container:
+      image: mcr.microsoft.com/playwright:v1.65.2-noble
+
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+
+    env:
+      HOME: /root
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - run: npm ci
+
+      - name: Run regression shard
+        run: npx playwright test --shard=${{ matrix.shard }}/4 --reporter=blob
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: blob-${{ matrix.shard }}
+          path: blob-report/
+          retention-days: 7
+
+  # Об'єднання звітів чотирьох шардів
+  report:
+    name: Merge test reports
+    needs: regression
+    if: ${{ always() && needs.regression.result != 'skipped' }}
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - run: npm ci
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: blob-*
+          path: all-blob-reports
+          merge-multiple: true
+
+      - name: Merge reports
+        run: npx playwright merge-reports --reporter=html ./all-blob-reports
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: full-report
+          path: playwright-report/
+          retention-days: 7
+
+  # Варіант №4: кешування браузерів без Docker
+  cached-browser:
+    name: Browser cache without container
+    needs: quick
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - uses: actions/cache@v4
+        id: playwright-cache
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-playwright-${{ hashFiles('package-lock.json') }}
+
+      - run: npm ci
+
+      - name: Install browser system dependencies
+        run: npx playwright install-deps chromium
+
+      - name: Install Chromium on cache miss
+        if: steps.playwright-cache.outputs.cache-hit != 'true'
+        run: npx playwright install chromium
+
+      - name: Run tests without container
+        run: |
+          start=$(date +%s)
+          npx playwright test --project=chromium
+          end=$(date +%s)
+          echo "Non-container test duration: $((end - start)) seconds" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: cached-browser-failure
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 7
