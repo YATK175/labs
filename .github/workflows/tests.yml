@@ -6,7 +6,6 @@ on:
   pull_request:
 
 jobs:
-  # Рівень 1: швидкі перевірки
   quick:
     name: Quick checks
     runs-on: ubuntu-latest
@@ -25,13 +24,49 @@ jobs:
         run: npm run lint
 
       - name: TypeScript
-        run: npx tsc --noEmit
+        run: npm run typecheck
 
-  # Рівень 2: критичні сценарії
-  smoke:
-    name: Smoke tests
+  unit:
+    name: Unit tests
     needs: quick
     runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - run: npm ci
+
+      - name: Run Unit tests
+        run: npm run test:unit
+
+  api:
+    name: API tests
+    needs: quick
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - run: npm ci
+
+      - name: Run API tests
+        run: npm run test:api
+
+  smoke:
+    name: Smoke tests
+    needs: [quick, unit, api]
+    runs-on: ubuntu-latest
+
     container:
       image: mcr.microsoft.com/playwright:v1.65.2-noble
 
@@ -40,7 +75,6 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
-
       - run: npm ci
 
       - name: Run smoke tests
@@ -55,10 +89,36 @@ jobs:
             test-results/
           retention-days: 7
 
-  # Рівень 3: повний набір, розділений на 4 шарди
+  visual:
+    name: Visual regression - standard user
+    needs: [quick, unit, api]
+    runs-on: ubuntu-latest
+
+    container:
+      image: mcr.microsoft.com/playwright:v1.65.2-noble
+
+    env:
+      HOME: /root
+
+    steps:
+      - uses: actions/checkout@v4
+      - run: npm ci
+
+      - name: Run visual regression
+        run: npx playwright test tests/visual.spec.ts --project=chromium --grep "@visual"
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: visual-failure
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 7
+
   regression:
     name: Regression shard ${{ matrix.shard }}
-    needs: smoke
+    needs: [smoke, visual]
     runs-on: ubuntu-latest
 
     container:
@@ -74,11 +134,10 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
-
       - run: npm ci
 
       - name: Run regression shard
-        run: npx playwright test --shard=${{ matrix.shard }}/4 --reporter=blob
+        run: npx playwright test --grep-invert "@visual" --shard=${{ matrix.shard }}/4 --reporter=blob
 
       - uses: actions/upload-artifact@v4
         if: always()
@@ -87,7 +146,6 @@ jobs:
           path: blob-report/
           retention-days: 7
 
-  # Об'єднання звітів чотирьох шардів
   report:
     name: Merge test reports
     needs: regression
@@ -120,10 +178,9 @@ jobs:
           path: playwright-report/
           retention-days: 7
 
-  # Варіант №4: кешування браузерів без Docker
   cached-browser:
     name: Browser cache without container
-    needs: quick
+    needs: [quick, unit, api]
     runs-on: ubuntu-latest
 
     steps:
@@ -152,7 +209,7 @@ jobs:
       - name: Run tests without container
         run: |
           start=$(date +%s)
-          npx playwright test --project=chromium
+          npx playwright test --project=chromium --grep-invert "@visual"
           end=$(date +%s)
           echo "Non-container test duration: $((end - start)) seconds" >> "$GITHUB_STEP_SUMMARY"
 
